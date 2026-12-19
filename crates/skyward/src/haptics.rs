@@ -1,7 +1,7 @@
 use crate::waveform::{made, scaled, share, ticks, RATE, TICKS_RATE};
 use anyhow::{anyhow, ensure, Context, Result};
 use evdev::raw_stream::RawDevice;
-use skyward_config::Strength;
+use skyward_config::{ResonanceUnit, Strength};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
@@ -58,7 +58,7 @@ impl Haptics {
     /// only as it is played.
     pub fn open(cfg: &skyward_config::Haptics) -> Result<Haptics> {
         let (path, dev) = motor()?;
-        let hz = resonance(&cfg.resonance)?;
+        let hz = resonance(cfg)?;
         let click = match cfg.click {
             Some(id) => {
                 eprintln!("haptics {}: clicks with waveform {id}, ticks made for a motor swinging at {hz} Hz", path.display());
@@ -152,12 +152,25 @@ fn takes_periodic(dev: &RawDevice) -> bool {
 }
 
 /// The motor's resonant frequency in hertz, from the file the driver says
-/// it in, in tenths of a hertz.
-fn resonance(file: &str) -> Result<f32> {
+/// it in, counted as the configuration says it is counted. A recovery
+/// starts the driver without the calibration the phone's own system runs,
+/// and the file then says 0: the frequency the configuration gives is used
+/// instead, where it gives one.
+fn resonance(cfg: &skyward_config::Haptics) -> Result<f32> {
+    let file = &cfg.resonance;
     let text = fs::read_to_string(file).with_context(|| format!("read {file}"))?;
-    let tenths: u32 = text.split_whitespace().next().and_then(|n| n.parse().ok()).with_context(|| format!("{file} holds {text:?}"))?;
-    ensure!(tenths > 0, "{file} says the motor swings at 0 Hz");
-    Ok(tenths as f32 / 10.0)
+    let number: f32 = text
+        .split_whitespace()
+        .next()
+        .and_then(|n| n.parse().ok())
+        .with_context(|| format!("{file} holds {text:?}, which is no frequency"))?;
+    match number {
+        n if n > 0.0 => Ok(match cfg.resonance_unit {
+            ResonanceUnit::Tenths => n / 10.0,
+            ResonanceUnit::Hertz => n,
+        }),
+        _ => cfg.resonance_hz.with_context(|| format!("{file} says the motor swings at 0 Hz, and the configuration gives no resonance_hz to make the click at")),
+    }
 }
 
 /// A click as the driver loaded it: the slot the kernel keeps it in, and

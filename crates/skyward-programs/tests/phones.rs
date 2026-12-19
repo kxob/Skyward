@@ -165,7 +165,9 @@ fn every_phone_names_one_program_for_each_service() {
             assert!(weaver > 0 && (steps[weaver - 1].contains("secure_element") || steps[weaver - 1] == "(the secure element service)"), "{codename}: {steps:?}");
         }
         let drivers: Vec<(usize, &Driver)> = first.iter().enumerate().filter_map(|(at, step)| if let Step::Drive(driver) = step { Some((at, driver)) } else { None }).collect();
-        match steps.iter().any(|name| name.ends_with("weaver-service.nxp-qti")) {
+        // OPPO's phones name NXP's weaver after the maker alone.
+        let nxp_weaver = |name: &&str| name.ends_with("weaver-service.nxp-qti") || name.ends_with("weaver-service.nxp");
+        match steps.iter().any(nxp_weaver) {
             true => {
                 let [(at, driver)] = drivers[..] else { panic!("{codename} loads one driver: {steps:?}") };
                 assert_eq!(*driver, Driver { module: "nxp-nci", node: "/dev/nq-nci" }, "{codename}");
@@ -194,7 +196,7 @@ fn every_phone_names_one_program_for_each_service() {
         }
         println!("{codename}: {}", steps.join(", "));
     }
-    assert_eq!(with_nxp_s_weaver, ["annibale", "athens", "aurora", "byron", "houji", "miro", "myron", "pandora", "popsicle", "shennong", "warsaw", "zorn"]);
+    assert_eq!(with_nxp_s_weaver, ["annibale", "athens", "aurora", "byron", "houji", "miro", "myron", "ossi", "pandora", "popsicle", "shennong", "warsaw", "zorn"]);
 }
 
 /// The 17 Ultra in the build whose weaver is Goodix's, which goes through

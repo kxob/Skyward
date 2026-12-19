@@ -156,6 +156,11 @@ fn lines(text: &str) -> Result<Vec<(usize, Vec<String>)>> {
             '#' if word.is_none() => {
                 while chars.next_if(|&c| c != '\n').is_some() {}
             }
+            // ColorOS comments its scripts as C does, where init's own use
+            // #: a line, or the rest of one, from // on is passed over.
+            '/' if word.is_none() && chars.peek() == Some(&'/') => {
+                while chars.next_if(|&c| c != '\n').is_some() {}
+            }
             '"' => {
                 let quoted = word.get_or_insert_with(String::new);
                 loop {
@@ -392,6 +397,25 @@ mod tests {
         assert_eq!((program.path.as_str(), program.args.len()), ("/a#b", 0), "inside a word it is a character like any other");
         assert_eq!(program.user.as_deref(), Some("system"), "a comment does not carry on in the next line");
         assert_eq!(program.environment, [("FLAG".to_string(), "true".to_string()), ("TEXT".to_string(), "a # b \\n".to_string())], "between quotes nothing is read but the quote that ends them");
+    }
+
+    #[test]
+    fn coloros_comments_its_scripts_as_c_does() {
+        // A script of OPPO's, which comments a whole service away with the
+        // // that init's own scripts never write.
+        let script = read(
+            "//move to odm to control project\n\
+             //service vendor.contexthub-default /vendor/bin/hw/android.hardware.contexthub-service.qmi\n\
+             //    class hal\n\
+             service vendor.one /vendor/bin/one\n\
+             \x20   class hal   // the class it starts in\n\
+             \x20   user system\n",
+        )
+        .unwrap();
+        let [one] = &script.programs[..] else { panic!("one service") };
+        assert_eq!((one.name.as_str(), one.path.as_str()), ("vendor.one", "/vendor/bin/one"));
+        assert_eq!((&one.classes[..], one.user.as_deref()), (&strings(&["hal"])[..], Some("system")));
+        assert!(read("service a /a//b\n").is_ok(), "inside a word it is a character like any other");
     }
 
     #[test]

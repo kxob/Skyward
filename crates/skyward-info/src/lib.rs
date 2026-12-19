@@ -428,6 +428,24 @@ const BOOT_PROPS: &str = "ro.boot.";
 /// passes before it reads any of these, and a file may import another named
 /// after them, as Xiaomi's odm imports what each hardware version sets; so
 /// they come first here too, the same in a recovery as in the system.
+/// The property files a partition of the installed system keeps, in the
+/// order init reads them: the system's under `system/`, the vendor's at its
+/// top and in `default.prop`, and the rest under `etc/`. A partition init's
+/// own list does not name may keep its properties at its top as well, as
+/// OPPO's `my_*` ones do: `my_manifest` is where ColorOS keeps the version
+/// it shows, `ro.build.display.id`.
+fn prop_files(partition: &str) -> Vec<&'static str> {
+    let mut files: Vec<&'static str> = match partition {
+        "system" => vec!["system/build.prop"],
+        "vendor" => vec!["default.prop", "build.prop"],
+        _ => vec!["etc/build.prop"],
+    };
+    if !PROP_ORDER.contains(&partition) {
+        files.push("build.prop");
+    }
+    files
+}
+
 pub fn installed_props(slot: Slot) -> Result<HashMap<String, String>> {
     let base = |m: &skyward_vab::Mounted| -> String {
         m.partition.strip_suffix(slot.suffix()).expect("mounted partitions carry the slot suffix").to_string()
@@ -436,12 +454,7 @@ pub fn installed_props(slot: Slot) -> Result<HashMap<String, String>> {
     parts.sort_by_key(|m| PROP_ORDER.iter().position(|b| *b == base(m)).unwrap_or(PROP_ORDER.len()));
     let mut props: HashMap<String, String> = skyward_sys::props(BOOT_PROPS).into_iter().collect();
     for m in &parts {
-        let files: &[&str] = match base(m).as_str() {
-            "system" => &["system/build.prop"],
-            "vendor" => &["default.prop", "build.prop"],
-            _ => &["etc/build.prop"],
-        };
-        for f in files {
+        for f in prop_files(&base(m)) {
             let path = m.mount_point.join(f);
             match fs::metadata(&path) {
                 Err(e) if e.kind() == ErrorKind::NotFound => continue,
@@ -685,6 +698,14 @@ mod tests {
         let named: Vec<&str> = REPORTED_PROPS.into_iter().filter(|name| name.contains("serial")).collect();
         assert!(named.is_empty(), "no property that tells one phone from another is exported");
         assert!(REPORTED_PROPS.is_sorted(), "in the order they are exported in");
+    }
+
+    #[test]
+    fn a_partition_init_does_not_name_may_keep_its_properties_at_its_top() {
+        assert_eq!(prop_files("system"), ["system/build.prop"]);
+        assert_eq!(prop_files("vendor"), ["default.prop", "build.prop"]);
+        assert_eq!(prop_files("product"), ["etc/build.prop"], "the partitions init names keep theirs under etc");
+        assert_eq!(prop_files("my_manifest"), ["etc/build.prop", "build.prop"], "OPPO's own partitions keep theirs at their top, where ColorOS keeps the version it shows");
     }
 
     #[test]

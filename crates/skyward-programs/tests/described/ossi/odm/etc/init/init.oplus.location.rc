@@ -1,0 +1,7 @@
+on post-fs-data
+    mkdir /data/vendor/txntrip 0770 gps system
+
+on property:sys.boot_completed=1
+    copy /odm/etc/SM8850_eDGNSS_Commercial_license.pfm /mnt/vendor/persist/data/pfm/licenses/SM8850_eDGNSS_Commercial_license.pfm
+    chmod 0600 /mnt/vendor/persist/data/pfm/licenses/SM8850_eDGNSS_Commercial_license.pfm
+    chown system system /mnt/vendor/persist/data/pfm/licenses/SM8850_eDGNSS_Commercial_license.pfm

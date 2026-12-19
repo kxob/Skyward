@@ -1,0 +1,143 @@
+[device]
+codename = "ossi"
+brand = "OnePlus"
+model = "OnePlus Ace 7 Pro"
+ab = true
+soc = { hans = "第五代骁龙®8至尊版移动平台", hant = "Snapdragon® 8 Elite Gen 5 行動平台", en = "Snapdragon® 8 Elite Gen 5 Mobile Platform" }
+os_version_prop = "ro.build.display.id"
+
+[display]
+width = 1272
+height = 2772
+# ro.sf.lcd_density.
+density = 560
+# Estimate: the panel's own corner radius is not exposed in the props read here.
+corner_radius = 130
+
+[modules]
+sources = ["vendor_boot", "vendor_dlkm", "vendor", "system_dlkm"]
+# The vendor_boot ramdisk carries the phone's modules under /lib/modules,
+# with modules.load for a normal start and modules.load.recovery for a
+# recovery one (490 modules: msm_drm, the clocks, the touch and haptics
+# drivers, ...). The recovery's first-stage init loads
+# modules.load.recovery, so these are the ones it leaves to the recovery
+# to load: the touchscreen's, which OPPO's own HBP stack over SPI
+# (hbp_spi_bus on spi19.0) drives and whose input device is the virtual
+# "touchpanel" (event6) the common driver makes, and the force-feedback
+# motor, whose file name is qcom-hv-haptics.ko and whose module is
+# qcom_hv_haptics. A module already loaded counts as loaded.
+load = [
+    "oplus_bsp_tp_common",
+    "oplus_hbp_core",
+    "oplus_bsp_tp_hbp_syna_s3910",
+    "oplus_ft3683g",
+    "qcom-hv-haptics",
+]
+
+# The firmware of the modem, of the WLAN and Bluetooth chips, and the apps
+# the secure world runs, are on the modem partition, which the phone mounts
+# at /vendor/firmware_mnt and its own recovery leaves unmounted.
+[firmware]
+partition = "modem"
+
+# The persist partition, which the phone mounts at /mnt/vendor/persist and
+# its own recovery leaves unmounted. The secure world keeps its own files
+# there, through a listener qseecomd registers; the WLAN's MAC address is
+# there as well.
+[partitions]
+mounted = ["persist"]
+
+# What the phone's own init runs once the system has finished starting: the
+# kernel starts both CPU clusters on the performance governor, which holds
+# them at their highest clock, and Qualcomm's idle driver keeps idle CPUs
+# from powering down until it is told otherwise; the script hands the
+# clusters to WALT, lets idle CPUs power down and sets how the memory bus
+# scales. It needs none of the programs that use the phone's keys.
+[[service]]
+path = "/vendor/bin/sh"
+args = ["/vendor/bin/init.kernel.post_boot.sh"]
+libraries = ["/system/lib64", "/vendor/lib64"]
+oneshot = true
+user = "root"
+groups = ["root", "system", "wakelock", "graphics"]
+
+# WLAN: Qualcomm's KIWI on PCIe, driven by qca_cld3_kiwi_v2 over the cnss2
+# platform driver. The vendor's cfg80211 asks for rfkill, one of the
+# kernel's own modules in system_dlkm. Once fs_ready is written, cnss2
+# powers the chip up, loads its firmware from the modem partition, and
+# wlan0 appears. wpa_supplicant is the one the phone's own init starts, and
+# registers as the interface the phone's own service description names. The
+# page the phone asks over plain HTTP to tell whether a network reaches the
+# internet is the one ColorOS's NetworkStack overlay (NetworkStackOverlayCHN)
+# names.
+[wlan]
+modules = ["rfkill", "qca_cld3_kiwi_v2"]
+writes = [{ path = "/sys/kernel/cnss/fs_ready", value = "1" }]
+interface = "wlan0"
+supplicant = "/vendor/bin/hw/wpa_supplicant"
+libraries = ["/system/lib64", "/vendor/lib64"]
+service = "android.hardware.wifi.supplicant.ISupplicant/default"
+probe = "http://conn-service-cn-05.allawntech.com/generate204"
+
+# The touchscreen's own service: OPPO's HBP stack reads the chip through
+# /dev/hbp0 and /dev/hbp_core, which the kernel drivers the recovery loads
+# only expose; without it the "touchpanel" input device the common driver
+# makes reports nothing. The phone's own init.rc starts it from
+# /system/bin/hw, where its recovery ramdisk does not carry it; the installed
+# system keeps it on odm. Started the way its init.rc line says.
+[[service]]
+path = "/odm/bin/hw/vendor-oplus-hardware-touch-V2-hbp5-service"
+libraries = ["/system/lib64", "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64"]
+ready_service = "vendor.oplus.hardware.touch.IOplusTouch/default"
+user = "root"
+groups = ["root", "system", "readproc"]
+capabilities = ["SYS_NICE"]
+
+# qcom-hv-haptics, as on the phones whose device tree names the same folder.
+[haptics]
+resonance = "/sys/class/qcom-haptics/lra_frequency_hz"
+# OPPO's driver gives the frequency in whole hertz, where Xiaomi's gives
+# tenths of a hertz.
+resonance_unit = "hertz"
+# A recovery starts the driver without the calibration the phone's own
+# system runs (which writes lra_calibration), and it then says 0. The
+# calibrated value is 175.3 Hz (lra_cal_cl_t_lra_us = 5703 µs).
+resonance_hz = 175
+strength = { lightest = 0.25, strongest = 0.75 }
+
+# The partitions a backup of the baseband and EFS takes: the baseband's
+# settings, with the IMEI, and the sensors' calibration. And what of the
+# data partition a backup leaves out because the secure world keeps it in
+# step with itself: its own storage (tzstorage), TEE apps (qtee), the
+# secure element's state, the Trusted UI's data and the fingerprint
+# templates.
+[backup]
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+data_skipped = [
+    "vendor/tzstorage",
+    "vendor/qtee",
+    "vendor/secure_element",
+    "vendor/tui",
+    "vendor/fingerprint",
+    "vendor/fingerprint_ori",
+]
+
+# Where the phone's own programs keep logs in the data partition: the
+# system's, ANRs and tombstones, the vendor's own logs (olog), and what the
+# modem and its subsystems leave when they crash.
+[wipe]
+logs = [
+    "/data/log",
+    "/data/logswitch",
+    "/data/debugging",
+    "/data/anr",
+    "/data/tombstones",
+    "/data/ramdump",
+    "/data/vendor/olog",
+    "/data/vendor/ramdump",
+    "/data/vendor/ramdump_ssr",
+    "/data/vendor/ssrdump",
+    "/data/vendor/tombstones",
+    "/data/vendor/qms_logs",
+    "/data/vendor/qti-logkit",
+]

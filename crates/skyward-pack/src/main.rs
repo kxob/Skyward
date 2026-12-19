@@ -155,6 +155,23 @@ fn main() -> Result<()> {
                 rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
             }
             rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
+            // OPLUS's stock recovery runs phoenix_recovery, which the recovery
+            // binary it replaces feeds a heartbeat; without one it counts down
+            // 300 seconds and reboots the phone out of the recovery.
+            disable_phoenix_recovery(&mut rd)?;
+            // Some phones build the filesystem tools their recovery runs for
+            // the bootstrap linker, /system/bin/bootstrap/linker64, which the
+            // recovery ramdisk does not carry, so running them fails as if
+            // they were not there at all (OPPO's fsck.f2fs and e2fsck are
+            // built so). The ramdisk's own linker stands in for it, and a
+            // ramdisk that has the bootstrap linker is left alone.
+            for linker in ["linker64", "linker"] {
+                let boot = format!("system/bin/bootstrap/{linker}");
+                let own = format!("system/bin/{linker}");
+                if rd.find(&boot).is_none() && rd.find(&own).is_some() {
+                    rd.link(&boot, &format!("/{own}"))?;
+                }
+            }
             // On an unlocked device adbd keeps root when ro.secure is 0 and
             // lets any computer in without authorization when ro.adb.secure is
             // 0; init lets a later line of a property file override an earlier
@@ -167,6 +184,12 @@ fn main() -> Result<()> {
                 .data;
             let mut props = without(stock_props, &BUILD_VERSION);
             props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
+            // The rule skyward-mtp.rc writes for a port offering file transfer
+            // beside adb starts adbd only where this is 0: the phones whose
+            // own init.rc starts it for that configuration set it, and one
+            // that does not would leave the port with nothing in it. init
+            // reads the property files before it runs any script.
+            props.extend_from_slice(b"sys.usb.config_disable=0\n");
             rd.replace(paths::PROP_DEFAULT, props)?;
             img.ramdisk = rd.encode()?;
             let bytes = img.to_bytes()?;
@@ -260,6 +283,67 @@ const TASK_PROFILES: &[u8] = include_bytes!("task_profiles.json");
 /// The init rules that give the USB port file transfer, beside adb or
 /// alone, which a stock recovery does not offer.
 const MTP_RC: &[u8] = include_bytes!("mtp.rc");
+
+/// OPLUS's `phoenix_recovery`, which a stock recovery feeds a heartbeat: with
+/// none it counts down 300 seconds (`reboot_300_0`) and reboots the phone
+/// out of the recovery. The recovery that replaces it keeps no such clock,
+/// so the daemon is not started.
+///
+/// (The same thing is done in skyward_for_Oneplus_Pad_2_Pro's packer, whose
+/// release notes name it: 禁用原厂 phoenix_recovery 300 秒看门狗自动重启.)
+fn disable_phoenix_recovery(rd: &mut Ramdisk) -> Result<()> {
+    for name in INIT_SCRIPTS {
+        let Some(entry) = rd.find(name) else { continue };
+        let patched = disable_service(&entry.data, "phoenix_recovery");
+        if patched != entry.data {
+            rd.replace(name, patched)?;
+        }
+    }
+    Ok(())
+}
+
+/// Where a stock recovery keeps the script init reads first.
+const INIT_SCRIPTS: [&str; 2] = ["system/etc/init/hw/init.rc", "init.rc"];
+
+/// `rc` with `service <name> ...` marked `disabled` where it is not, and
+/// every `start <name>` line commented out: that command starts the service
+/// whatever its section says.
+fn disable_service(rc: &[u8], name: &str) -> Vec<u8> {
+    let text = String::from_utf8_lossy(rc);
+    let head = format!("service {name} ");
+    let start = format!("start {name}");
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        if line.trim() == start {
+            out.push_str("# ");
+            out.push_str(line);
+            continue;
+        }
+        out.push_str(line);
+        if line.starts_with(&head) {
+            let mut section = Vec::new();
+            let mut disabled = false;
+            while let Some(&next) = lines.peek() {
+                if next.starts_with(' ') || next.starts_with('\t') {
+                    if next.trim() == "disabled" {
+                        disabled = true;
+                    }
+                    section.push(lines.next().expect("a line was peeked at"));
+                } else {
+                    break;
+                }
+            }
+            if !disabled {
+                out.push_str("    disabled\n");
+            }
+            for line in section {
+                out.push_str(line);
+            }
+        }
+    }
+    out.into_bytes()
+}
 
 /// A property file without the lines that set any of `names`.
 fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
@@ -381,5 +465,20 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
         assert_eq!(out, b"a=1\n");
         let kept = without(b"a=1\nb=2", &BUILD_VERSION);
         assert_eq!(kept, b"a=1\nb=2");
+    }
+
+    #[test]
+    fn phoenix_recovery_is_not_started_where_a_stock_script_starts_it() {
+        // The shape OPLUS's recovery script has: the daemon started from `on
+        // init`, and its section marked critical.
+        let rc = b"on init\n    start servicemanager\n    start phoenix_recovery\n\nservice phoenix_recovery /system/bin/phoenix_recovery\n    critical\n    user root\n\nservice recovery /system/bin/recovery\n";
+        let patched = disable_service(rc, "phoenix_recovery");
+        assert_eq!(
+            String::from_utf8(patched.clone()).unwrap(),
+            "on init\n    start servicemanager\n#     start phoenix_recovery\n\nservice phoenix_recovery /system/bin/phoenix_recovery\n    disabled\n    critical\n    user root\n\nservice recovery /system/bin/recovery\n"
+        );
+        assert_eq!(disable_service(&patched, "phoenix_recovery"), patched, "a script patched already is left as it is");
+        let other = b"service recovery /system/bin/recovery\n    user root\n";
+        assert_eq!(disable_service(other, "phoenix_recovery"), other, "a phone without the daemon is left alone");
     }
 }

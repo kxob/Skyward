@@ -14,7 +14,12 @@ pub fn source_dir(source: &str) -> Result<PathBuf> {
         "vendor_boot" => "/lib/modules",
         "vendor_dlkm" => "/vendor_dlkm/lib/modules",
         "vendor" => "/vendor/lib/modules",
-        "system_dlkm" => "/system_dlkm/flatten/lib/modules",
+        // Xiaomi's builds keep the kernel's own modules under a flatten/
+        // folder; OPPO's (ColorOS) keep them straight under lib/modules.
+        "system_dlkm" => {
+            let flattened = "/system_dlkm/flatten/lib/modules";
+            if Path::new(flattened).is_dir() { flattened } else { "/system_dlkm/lib/modules" }
+        }
         _ => bail!("unknown module source {source:?}"),
     }))
 }
@@ -33,14 +38,29 @@ pub fn load(dirs: &[PathBuf], names: &[String]) -> Result<Vec<PathBuf>> {
             .ok_or_else(|| anyhow!("{file} is in none of {dirs:?}"))?;
         let graph = parse_dep(dir)?;
         for m in graph.load_order(std::slice::from_ref(&file)) {
+            // A phone's modules.dep names a module of another partition by
+            // the path that partition's modules are mounted at on the phone,
+            // as the vendor_dlkm one names /system/lib/modules/rfkill.ko, so
+            // a dependency is looked for in every source, not only in the
+            // source that named it.
             let path = graph
                 .resolve_path(&m)
+                .or_else(|| in_sources(dirs, &m))
                 .ok_or_else(|| anyhow!("{m} is listed in {}/modules.dep but missing", dir.display()))?;
             insmod(&path, "")?;
             loaded.push(path);
         }
     }
     Ok(loaded)
+}
+
+/// `module` in the first of `dirs` that holds it, directly or in a folder
+/// under it.
+fn in_sources(dirs: &[PathBuf], module: &str) -> Option<PathBuf> {
+    dirs.iter().find_map(|dir| {
+        let direct = dir.join(module);
+        if direct.exists() { Some(direct) } else { find_file(dir, module) }
+    })
 }
 
 /// A `modules.dep` graph: each module file mapped to the module files it
@@ -181,5 +201,21 @@ mod tests {
     #[test]
     fn strips_paths_to_basenames() {
         assert_eq!(basename("kernel/drivers/foo/bar.ko"), "bar.ko");
+    }
+
+    #[test]
+    fn a_dependency_kept_in_another_source_is_found_there() {
+        let phone = tempfile::tempdir().unwrap();
+        let vendor = phone.path().join("vendor_dlkm");
+        let system = phone.path().join("system_dlkm");
+        std::fs::create_dir_all(&vendor).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::write(vendor.join("modules.dep"), "/vendor/lib/modules/wlan.ko: /system/lib/modules/rfkill.ko\n/vendor/lib/modules/wlan2.ko: rfkill.ko\n").unwrap();
+        std::fs::write(system.join("modules.dep"), "/system/lib/modules/rfkill.ko:\n").unwrap();
+        let graph = parse_dep(&vendor).unwrap();
+        assert_eq!(graph.load_order(&["wlan.ko".into()]), ["rfkill.ko", "wlan.ko"], "the phone's own path is cut to the file's name");
+        std::fs::write(system.join("rfkill.ko"), []).unwrap();
+        assert_eq!(in_sources(&[vendor.clone(), system.clone()], "rfkill.ko"), Some(system.join("rfkill.ko")), "found in the source that keeps it");
+        assert_eq!(in_sources(&[vendor], "rfkill.ko"), None, "and nowhere in the source that named it");
     }
 }

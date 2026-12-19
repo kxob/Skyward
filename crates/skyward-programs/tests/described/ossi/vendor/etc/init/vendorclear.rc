@@ -1,0 +1,12 @@
+# OPLUS_FEATURE_VENDOR_CLEAR
+# vendor.oplus.hardware.vendorclear HAL service, must be installed to
+# /vendor/etc/init so it survives GSI (Generic System Image) flashing.
+# 懒加载由 servicemanager 在 getService 未命中时下发 ctl.interface_start 拉起，
+# 不要再加 on property 触发：oplus.* 属性不会触发 init 的 property action。
+service oplus_vendor_clear /vendor/bin/hw/oplus_vendor_clear
+    interface aidl vendor.oplus.hardware.vendorclear.IOplusVendorClear/default
+    class hal
+    user system
+    group system
+    oneshot
+    disabled

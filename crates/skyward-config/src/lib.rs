@@ -221,6 +221,21 @@ fn from_the_top(path: &Path) -> bool {
     path.has_root()
 }
 
+/// What the number the driver gives for the motor's resonant frequency
+/// counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ResonanceUnit {
+    /// Tenths of a hertz: the Xiaomi phones' driver gives it so.
+    Tenths,
+    /// Whole hertz: OPPO's (ColorOS) driver gives it so.
+    Hertz,
+}
+
+fn default_resonance_unit() -> ResonanceUnit {
+    ResonanceUnit::Tenths
+}
+
 /// The vibration motor, played through the kernel's force-feedback events:
 /// its click, a waveform its driver keeps or one made from samples at the
 /// motor's resonant frequency, which the driver plays as they are given,
@@ -231,9 +246,17 @@ pub struct Haptics {
     /// driver plays the waveforms it keeps.
     #[serde(default)]
     pub click: Option<i16>,
-    /// The file the driver says the motor's resonant frequency in, in
-    /// tenths of a hertz whatever its label.
+    /// The file the driver says the motor's resonant frequency in.
     pub resonance: String,
+    /// What that number counts.
+    #[serde(default = "default_resonance_unit")]
+    pub resonance_unit: ResonanceUnit,
+    /// The frequency the motor swings at, in hertz, where the file gives
+    /// none: a recovery starts the driver without the calibration the
+    /// phone's own system runs, and it then says 0. Where it is given, the
+    /// click is made at it until the driver has a number of its own.
+    #[serde(default)]
+    pub resonance_hz: Option<f32>,
     pub strength: Strength,
     /// Whether the strength goes into the samples made, each made that
     /// share of itself and played at the driver's full magnitude, on
@@ -576,6 +599,9 @@ impl DeviceConfig {
         if let Some(haptics) = &cfg.haptics {
             let file = &haptics.resonance;
             ensure!(from_the_top(Path::new(file)), "[haptics] resonance: {file} is not an absolute path");
+            if let Some(hz) = haptics.resonance_hz {
+                ensure!(hz > 0.0, "[haptics] resonance_hz: the motor cannot swing at {hz} Hz");
+            }
             let Strength { lightest, strongest } = haptics.strength;
             ensure!(
                 0.0 < lightest && lightest < strongest && strongest <= 1.0,
@@ -1043,5 +1069,17 @@ mod tests {
         assert!(!report.uses(Path::new("/vendor")));
         let nezha = DeviceConfig::parse(include_str!("../../../devices/nezha.toml")).unwrap();
         assert!(nezha.services[0].uses(Path::new("/vendor")), "its shell and its libraries are the vendor partition's");
+    }
+
+    #[test]
+    fn ossi_makes_its_click_at_whole_hertz_and_has_its_touch_service_started() {
+        let cfg = DeviceConfig::parse(include_str!("../../../devices/ossi.toml")).unwrap();
+        let haptics = cfg.haptics.expect("the phone has a motor");
+        assert_eq!(haptics.resonance_unit, ResonanceUnit::Hertz, "OPPO's driver gives the frequency in whole hertz");
+        assert_eq!(haptics.resonance_hz, Some(175.0), "what the driver says once its calibration has run, which a recovery does not run");
+        let touch = cfg.services.iter().find(|s| s.path.contains("touch")).expect("OPPO's HBP touch service is one of the programs the recovery runs");
+        assert_eq!(touch.ready_service.as_deref(), Some("vendor.oplus.hardware.touch.IOplusTouch/default"));
+        let with = |body: &str| DeviceConfig::parse(&format!("[device]\ncodename = \"x\"\n[haptics]\n{body}\n"));
+        assert!(with("resonance = \"/sys/x\"\nresonance_hz = 0\nstrength = { lightest = 0.25, strongest = 1.0 }").is_err(), "a motor cannot swing at 0 Hz");
     }
 }

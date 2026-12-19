@@ -140,10 +140,16 @@ impl Backlight {
 /// their factory tests drive the panel to, on the backlight's own scale:
 /// the 13 Ultra's panels give that level as well, and it comes to the same
 /// half of their range as the normal maximum they give.
-const NORMAL_MAX: [(&str, &str); 3] = [
+/// The panels of the phones OPPO builds, which name the level their own
+/// slider tops out at in the device tree the way ColorOS's display driver
+/// reads it: the top of the range it shows inside, under the headroom the
+/// panel keeps for strong sunlight.
+const NORMAL_MAX: [(&str, &str); 5] = [
     ("mi,normal-max-brightness-clone", "mi,max-brightness-clone"),
     ("mi,max-brightness-normal", "qcom,mdss-dsi-bl-max-level"),
     ("mi,mdss-dsi-fac-bl-max-level", "qcom,mdss-dsi-bl-max-level"),
+    ("oplus,dsi-bl-normal-max-level", "qcom,mdss-dsi-bl-max-level"),
+    ("oplus,dsi-brightness-normal-max-level", "qcom,mdss-brightness-max-level"),
 ];
 
 /// The raw backlight level, out of `max`, at the panel's normal maximum.
